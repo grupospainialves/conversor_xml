@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Conversor do Grupo Spaini Alves | XML para Excel</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <main class="container">
+    <section class="card">
+    <h1 style="text-align: center; width: 100%; margin: 0 auto 8px auto; line-height: 1.25;">
+        <span style="display: block;">Conversor do Grupo Spaini Alves</span>
+        <span style="display: block;">XML para Excel</span>
+    </h1>
+      <p class="subtitle">Selecione um ou mais arquivos XML de NF-e para gerar uma planilha consolidada por item.</p>
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          {% for category, message in messages %}
+            <div class="alert {{ category }}">{{ message }}</div>
+          {% endfor %}
+        {% endif %}
+      {% endwith %}
+
+      <form method="POST" enctype="multipart/form-data">
+        <label class="dropzone" for="xml_files">
+          <input id="xml_files" name="xml_files" type="file" accept=".xml,text/xml" multiple required />
+          <span id="file-summary">Clique aqui para escolher os arquivos .xml</span>
+        </label>
+        <button type="submit">Gerar Planilha (.xlsx)</button>
+      </form>
+    </section>
+  </main>
+
+  <script>
+    const input = document.getElementById("xml_files");
+    const summary = document.getElementById("file-summary");
+    input.addEventListener("change", () => {
+      const count = input.files.length;
+      summary.textContent = count > 0
+        ? `${count} arquivo(s) selecionado(s)`
+        : "Clique aqui para escolher os arquivos .xml";
+    });
+  </script>
+</body>
+</html>
