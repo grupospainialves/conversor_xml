@@ -1,13 +1,47 @@
-import io
+import os
+import tempfile
 from datetime import datetime
-from flask import Flask, render_template, request, send_file, flash, redirect, url_for
+from flask import (
+    Flask,
+    render_template,
+    request,
+    send_file,
+    flash,
+    redirect,
+    url_for,
+    after_this_request,
+)
 from lxml import etree
-import pandas as pd
+from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 
 app = Flask(__name__)
-app.secret_key = "chave-secreta-troque-em-producao"
+app.secret_key = os.environ.get("SECRET_KEY", "chave-secreta-troque-em-producao")
+
+MAX_XML_FILES = 3
+MAX_NFES = 3
+
+# Limite opcional de upload total (ex.: 15 MB) para proteger o plano Free
+app.config["MAX_CONTENT_LENGTH"] = 15 * 1024 * 1024
 
 NS = {"nfe": "http://www.portalfiscal.inf.br/nfe"}
+NFE_TAG = "{http://www.portalfiscal.inf.br/nfe}NFe"
+
+COLUNAS = [
+    "chave_nfe",
+    "numero_nf",
+    "serie",
+    "data_emissao",
+    "dest_nome",
+    "n_item",
+    "cod_produto",
+    "ean",
+    "descricao",
+    "qtd",
+    "vl_unit",
+    "vl_prod",
+]
+COLUNAS_TEXTO_IDX = {0, 2, 6, 7}  # chave_nfe, serie, cod_produto, ean
 
 
 def get_text(parent, xpath, default=""):
@@ -33,108 +67,173 @@ def format_date_br(iso_str):
     if not iso_str:
         return ""
     try:
-        # Converte '2026-12-01T15:22:15-03:00' para '01/12/2026'
         return datetime.fromisoformat(iso_str).strftime("%d/%m/%Y")
     except ValueError:
-        # Fallback caso venha apenas '2026-12-01'
         return datetime.strptime(iso_str[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
 
 
-def parse_nfe_xml(file_bytes, filename=""):
-    root = etree.fromstring(file_bytes)
+def iter_nfe_rows(file_stream, filename="", max_nfes=MAX_NFES, current_nfe_count=0):
+    context = etree.iterparse(file_stream, events=("end",), tag=NFE_TAG, huge_tree=True)
+    encontrou_nfe = False
+    nfes_lidas_neste_arquivo = 0
 
-    nfe = root if root.tag.endswith("NFe") else root.find(".//{http://www.portalfiscal.inf.br/nfe}NFe")
-    if nfe is None:
+    try:
+        for _, nfe in context:
+            if current_nfe_count + nfes_lidas_neste_arquivo >= max_nfes:
+                raise ValueError(
+                    f"Limite excedido: são permitidas no máximo {max_nfes} NF-e por conversão."
+                )
+
+            encontrou_nfe = True
+            nfes_lidas_neste_arquivo += 1
+
+            inf_nfe = nfe.find("nfe:infNFe", namespaces=NS)
+            if inf_nfe is None:
+                nfe.clear()
+                continue
+
+            chave_nfe = (inf_nfe.get("Id") or "").replace("NFe", "")
+            ide = inf_nfe.find("nfe:ide", namespaces=NS)
+            dest = inf_nfe.find("nfe:dest", namespaces=NS)
+
+            numero_nf_raw = get_text(ide, "nfe:nNF")
+            numero_nf = int(numero_nf_raw) if numero_nf_raw.isdigit() else numero_nf_raw
+            serie = get_text(ide, "nfe:serie")
+            data_emissao = format_date_br(get_text(ide, "nfe:dhEmi"))
+            dest_nome = get_text(dest, "nfe:xNome")
+
+            for det in inf_nfe.findall("nfe:det", namespaces=NS):
+                n_item_raw = det.get("nItem", "")
+                prod = det.find("nfe:prod", namespaces=NS)
+
+                yield [
+                    str(chave_nfe),
+                    numero_nf,
+                    str(serie),
+                    data_emissao,
+                    dest_nome,
+                    int(n_item_raw) if n_item_raw.isdigit() else n_item_raw,
+                    str(get_text(prod, "nfe:cProd")),
+                    str(get_text(prod, "nfe:cEAN")),
+                    get_text(prod, "nfe:xProd"),
+                    to_float(get_text(prod, "nfe:qCom")),
+                    to_float(get_text(prod, "nfe:vUnCom")),
+                    to_float(get_text(prod, "nfe:vProd")),
+                ]
+
+            nfe.clear()
+            while nfe.getprevious() is not None:
+                del nfe.getparent()[0]
+    finally:
+        del context
+
+    if not encontrou_nfe:
         raise ValueError(f"Estrutura NFe não encontrada em {filename}")
 
-    inf_nfe = nfe.find("nfe:infNFe", namespaces=NS)
-    chave_nfe = (inf_nfe.get("Id") or "").replace("NFe", "")
+    return nfes_lidas_neste_arquivo
 
-    ide = inf_nfe.find("nfe:ide", namespaces=NS)
-    dest = inf_nfe.find("nfe:dest", namespaces=NS)
 
-    numero_nf_raw = get_text(ide, "nfe:nNF")
-    numero_nf = int(numero_nf_raw) if numero_nf_raw.isdigit() else numero_nf_raw
-    serie = get_text(ide, "nfe:serie")
-    data_emissao = format_date_br(get_text(ide, "nfe:dhEmi"))
-    dest_nome = get_text(dest, "nfe:xNome")
+@app.errorhandler(413)
+def file_too_large(_error):
+    flash("O tamanho total dos arquivos excede o limite permitido (15 MB).", "error")
+    return redirect(url_for("index"))
 
-    rows = []
-    for det in inf_nfe.findall("nfe:det", namespaces=NS):
-        n_item_raw = det.get("nItem", "")
-        prod = det.find("nfe:prod", namespaces=NS)
 
-        rows.append({
-            "chave_nfe": str(chave_nfe),
-            "numero_nf": numero_nf,
-            "serie": str(serie),
-            "data_emissao": data_emissao,
-            "dest_nome": dest_nome,
-            "n_item": int(n_item_raw) if n_item_raw.isdigit() else n_item_raw,
-            "cod_produto": str(get_text(prod, "nfe:cProd")),
-            "ean": str(get_text(prod, "nfe:cEAN")),
-            "descricao": get_text(prod, "nfe:xProd"),
-            "qtd": to_float(get_text(prod, "nfe:qCom")),
-            "vl_unit": to_float(get_text(prod, "nfe:vUnCom")),
-            "vl_prod": to_float(get_text(prod, "nfe:vProd")),
-        })
-
-    return rows
+@app.route("/healthz")
+def healthz():
+    return "ok", 200
 
 
 @app.route("/", methods=["GET", "POST"])
 def index():
     if request.method == "POST":
-        files = [f for f in request.files.getlist("xml_files") if f and f.filename.lower().endswith(".xml")]
+        files = [
+            f
+            for f in request.files.getlist("xml_files")
+            if f and f.filename and f.filename.lower().endswith(".xml")
+        ]
         if not files:
             flash("Selecione ao menos um arquivo .xml válido.", "error")
             return redirect(url_for("index"))
 
-        all_rows = []
-        try:
-            for f in files:
-                all_rows.extend(parse_nfe_xml(f.read(), f.filename))
-        except Exception as exc:
-            flash(f"Erro ao processar XML: {exc}", "error")
+        if len(files) > MAX_XML_FILES:
+            flash(
+                f"Envie no máximo {MAX_XML_FILES} arquivos XML por vez (você selecionou {len(files)}).",
+                "error",
+            )
             return redirect(url_for("index"))
 
-        colunas = [
-            "chave_nfe",
-            "numero_nf",
-            "serie",
-            "data_emissao",
-            "dest_nome",
-            "n_item",
-            "cod_produto",
-            "ean",
-            "descricao",
-            "qtd",
-            "vl_unit",
-            "vl_prod",
-        ]
-        df = pd.DataFrame(all_rows, columns=colunas)
+        tmp_xlsx = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+        tmp_xlsx_path = tmp_xlsx.name
+        tmp_xlsx.close()
 
-        output = io.BytesIO()
-        with pd.ExcelWriter(output, engine="openpyxl") as writer:
-            df.to_excel(writer, index=False, sheet_name="Itens_NFe")
-            ws = writer.sheets["Itens_NFe"]
+        wb = Workbook(write_only=True)
+        ws = wb.create_sheet(title="Itens_NFe")
 
-            # Mantém colunas de código/chave como texto no Excel
-            colunas_texto = {"A", "C", "G", "H"}  # chave_nfe, serie, cod_produto, ean
-            for col_letter in colunas_texto:
-                for cell in ws[col_letter][1:]:
-                    cell.number_format = "@"
+        header_cells = []
+        for idx, col in enumerate(COLUNAS):
+            cell = WriteOnlyCell(ws, value=col)
+            if idx in COLUNAS_TEXTO_IDX:
+                cell.number_format = "@"
+            header_cells.append(cell)
+        ws.append(header_cells)
 
-        output.seek(0)
+        total_nfes = 0
+        try:
+            for f in files:
+                f.stream.seek(0)
+                gen = iter_nfe_rows(
+                    f.stream,
+                    filename=f.filename,
+                    max_nfes=MAX_NFES,
+                    current_nfe_count=total_nfes,
+                )
+
+                while True:
+                    try:
+                        row = next(gen)
+                    except StopIteration as stop:
+                        nfes_do_arquivo = stop.value or 0
+                        total_nfes += nfes_do_arquivo
+                        break
+
+                    line_cells = []
+                    for idx, val in enumerate(row):
+                        cell = WriteOnlyCell(ws, value=val)
+                        if idx in COLUNAS_TEXTO_IDX:
+                            cell.number_format = "@"
+                        line_cells.append(cell)
+                    ws.append(line_cells)
+
+            wb.save(tmp_xlsx_path)
+        except Exception as exc:
+            if os.path.exists(tmp_xlsx_path):
+                os.remove(tmp_xlsx_path)
+            flash(f"Erro ao processar XML: {exc}", "error")
+            return redirect(url_for("index"))
+        finally:
+            try:
+                wb.close()
+            except Exception:
+                pass
+
+        @after_this_request
+        def cleanup(response):
+            try:
+                if os.path.exists(tmp_xlsx_path):
+                    os.remove(tmp_xlsx_path)
+            except OSError:
+                pass
+            return response
 
         return send_file(
-            output,
+            tmp_xlsx_path,
             as_attachment=True,
             download_name="notas_fiscais_itens.xlsx",
             mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
 
-    return render_template("index.html")
+    return render_template("index.html", max_xml_files=MAX_XML_FILES)
 
 
 if __name__ == "__main__":
