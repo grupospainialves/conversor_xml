@@ -37,7 +37,7 @@ h1 {
   font-size: 0.95rem;
   color: #4b5563;
   margin-bottom: 24px;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 .dropzone {
@@ -46,13 +46,17 @@ h1 {
   justify-content: center;
   border: 2px dashed #cbd5e1;
   border-radius: 10px;
-  padding: 28px 16px;
-  margin-bottom: 18px;
+  padding: 22px 16px;
+  margin-bottom: 16px;
   cursor: pointer;
   background: #f8fafc;
   text-align: center;
   color: #334155;
   font-weight: 500;
+}
+
+.dropzone:hover {
+  border-color: #002b49;
 }
 
 .dropzone input[type="file"] {
