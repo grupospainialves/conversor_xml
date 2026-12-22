@@ -1,19 +1,18 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Conversor do Grupo Spaini Alves | XML para Excel</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Conferência de NF-e</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
   <main class="container">
     <section class="card">
-    <h1 style="text-align: center; width: 100%; margin: 0 auto 8px auto; line-height: 1.25;">
-        <span style="display: block;">Conversor do Grupo Spaini Alves</span>
-        <span style="display: block;">XML para Excel</span>
-    </h1>
-      <p class="subtitle">Selecione um ou mais arquivos XML de NF-e para gerar uma planilha consolidada por item.</p>
+      <h1>Conferência de NF-e</h1>
+      <p class="subtitle">
+        Envie o XML da NF-e (até {{ max_xml_files }}) e a planilha com <strong>NF</strong>, <strong>Série</strong> e <strong>Cód_barras</strong> para gerar o relatório de sobras e faltas.
+      </p>
 
       {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}
@@ -23,25 +22,45 @@
         {% endif %}
       {% endwith %}
 
-      <form method="POST" enctype="multipart/form-data">
+      <form method="post" enctype="multipart/form-data">
         <label class="dropzone" for="xml_files">
-          <input id="xml_files" name="xml_files" type="file" accept=".xml,text/xml" multiple required />
-          <span id="file-summary">Clique aqui para escolher os arquivos .xml</span>
+          <span id="xml_label">Selecionar XML da NF-e (.xml)</span>
+          <input
+            id="xml_files"
+            type="file"
+            name="xml_files"
+            accept=".xml"
+            multiple
+            required
+            onchange="atualizarLabel('xml_files', 'xml_label', 'Selecionar XML da NF-e (.xml)')"
+          >
         </label>
-        <button type="submit">Gerar Planilha (.xlsx)</button>
+
+        <label class="dropzone" for="planilha_files">
+          <span id="planilha_label">Selecionar planilha (.xlsx ou .csv)</span>
+          <input
+            id="planilha_files"
+            type="file"
+            name="planilha_files"
+            accept=".xlsx,.csv"
+            required
+            onchange="atualizarLabel('planilha_files', 'planilha_label', 'Selecionar planilha (.xlsx ou .csv)')"
+          >
+        </label>
+
+        <button type="submit">Processar</button>
       </form>
     </section>
   </main>
 
   <script>
-    const input = document.getElementById("xml_files");
-    const summary = document.getElementById("file-summary");
-    input.addEventListener("change", () => {
-      const count = input.files.length;
-      summary.textContent = count > 0
-        ? `${count} arquivo(s) selecionado(s)`
-        : "Clique aqui para escolher os arquivos .xml";
-    });
+    function atualizarLabel(inputId, labelId, textoPadrao) {
+      const input = document.getElementById(inputId);
+      const nomes = Array.from(input.files || []).map((f) => f.name);
+      document.getElementById(labelId).textContent = nomes.length
+        ? nomes.join(", ")
+        : textoPadrao;
+    }
   </script>
 </body>
 </html>
